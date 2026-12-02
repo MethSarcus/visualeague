@@ -3,10 +3,11 @@ import {Avatar, Box, Button, Flex, Grid, GridItem, Heading, NumberInput, NumberI
 import axios from 'axios'
 import {useMemo, useState} from 'react'
 import useSWR from 'swr'
-import League from '../../classes/custom/League'
+import League, {SeasonPortion} from '../../classes/custom/League'
 import {SleeperMatchup} from '../../classes/sleeper/SleeperMatchup'
 import {OddsTeam, ScheduleEntry, simulatePlayoffOdds, winProbability} from '../../utility/playoffOdds'
 import PlayoffPicture from './PlayoffPicture'
+import PlayoffScenario from './PlayoffScenario'
 import {standardDeviation, TIE_CONST} from '../../utility/rosterFunctions'
 
 interface MyProps {
@@ -58,7 +59,7 @@ const PlayoffOdds = ({league}: MyProps) => {
 	const hasRemaining = playoffStart > 0 && firstUnplayed <= lastRegularWeek
 
 	const {data: schedule, error} = useSWR(
-		league?.settings?.league_id && hasRemaining
+		league?.settings?.league_id && league.seasonPortion !== SeasonPortion.POST && hasRemaining
 			? `schedule-${league.settings.league_id}-${firstUnplayed}-${lastRegularWeek}`
 			: null,
 		() => fetchSchedule(league!.settings.league_id, firstUnplayed, lastRegularWeek),
@@ -66,7 +67,7 @@ const PlayoffOdds = ({league}: MyProps) => {
 	)
 
 	const results = useMemo(() => {
-		if (!league?.members?.size || playoffStart <= 0 || playoffTeams <= 0) return undefined
+		if (!league?.members?.size || league.seasonPortion === SeasonPortion.POST || playoffStart <= 0 || playoffTeams <= 0) return undefined
 		if (hasRemaining && schedule == undefined) return undefined
 
 		const teams = new Map<number, OddsTeam & {scores: number[]}>()
@@ -142,18 +143,26 @@ const PlayoffOdds = ({league}: MyProps) => {
 
 		const remaining: [number, number][] = []
 		const futureGames: {week: number; a: number; b: number}[] = []
+		let incompleteSchedule = false
 		schedule?.forEach((weekMatchups, weekIndex) => {
 			const byMatchup = new Map<number, number[]>()
+			const seen = new Set<number>()
 			weekMatchups.forEach((m) => {
 				if (m.matchup_id == undefined) return
 				byMatchup.set(m.matchup_id, [...(byMatchup.get(m.matchup_id) ?? []), m.roster_id])
 			})
 			byMatchup.forEach((ids) => {
-				if (ids.length === 2) {
+				const valid = ids.length === 2 && ids[0] !== ids[1] &&
+					ids.every((id) => teams.has(id) && !seen.has(id))
+				if (valid) {
 					remaining.push([ids[0], ids[1]])
 					futureGames.push({week: firstUnplayed + weekIndex, a: ids[0], b: ids[1]})
+				} else {
+					incompleteSchedule = true
 				}
+				ids.forEach((id) => seen.add(id))
 			})
+			if (seen.size !== teams.size) incompleteSchedule = true
 		})
 
 		const oddsById = new Map(oddsTeams.map((team) => [team.id, team]))
@@ -177,11 +186,21 @@ const PlayoffOdds = ({league}: MyProps) => {
 				return {...team, ...projected}
 			}),
 			schedules,
+			currentTeams: oddsTeams,
+			futureGames,
+			incompleteSchedule,
 		}
 	}, [league, schedule, hasRemaining, playoffStart, playoffTeams, divisionSpots, divisionWinnersFirst, varianceScale, firstUnplayed])
 
 	if (league?.members == undefined) return <Spinner />
 	if (playoffStart <= 0 || playoffTeams <= 0) return null
+	if (league.seasonPortion === SeasonPortion.POST) {
+		return (
+			<Text color='textTheme.highEmphasis' textAlign='center'>
+				Select Regular or All in the season filter to view playoff odds and scenarios based on regular-season results.
+			</Text>
+		)
+	}
 	if (error) {
 		return (
 			<Text color='textTheme.highEmphasis' textAlign='center'>
@@ -374,6 +393,31 @@ const PlayoffOdds = ({league}: MyProps) => {
 				})}
 			</Grid>
 		</Box>
+		<PlayoffScenario
+			key={league.settings.league_id}
+			teams={results.currentTeams}
+			teamNames={new Map(Array.from(league.members, ([id, member]) => [id, member.name]))}
+			teamAvatars={new Map(Array.from(league.members, ([id, member]) => [id, member.getTeamAvatar()]))}
+			divisionCount={numDivisions}
+			divisionNames={Object.fromEntries(
+				Object.entries(league.settings.metadata ?? {}).flatMap(([key, value]) => {
+					const match = /^division_(\d+)$/.exec(key)
+					return match && typeof value === 'string' && value.trim() ? [[match[1], value.trim()]] : []
+				})
+			)}
+			divisionAvatars={Object.fromEntries(
+				Object.entries(league.settings.metadata ?? {}).flatMap(([key, value]) => {
+					const match = /^division_(\d+)_avatar$/.exec(key)
+					return match && typeof value === 'string' && value.trim() ? [[match[1], value.trim()]] : []
+				})
+			)}
+			games={results.futureGames}
+			incompleteSchedule={results.incompleteSchedule}
+			hasRemaining={hasRemaining}
+			playoffTeams={playoffTeams}
+			divisionSpots={divisionSpots}
+			divisionWinnersFirst={divisionWinnersFirst}
+		/>
 		<PlayoffPicture
 			league={league}
 			teams={results.teams}
